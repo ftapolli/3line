@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>3 в ряд</title>
+<style>
+*{margin:0;padding:0;user-select:none;touch-action:manipulation;}
+body{display:flex;justify-content:center;align-items:center;min-height:100vh;background:#1e1e2f;font-family:system-ui,sans-serif;margin:0;padding:16px;}
+.game{display:flex;flex-direction:column;align-items:center;gap:12px;width:min(95vw,95vh);}
+canvas{width:100%;height:auto;background:#2a2a3a;border-radius:16px;box-shadow:0 0 30px rgba(0,0,0,0.3);cursor:pointer;touch-action:none;}
+.panel{display:flex;justify-content:space-between;align-items:center;width:100%;gap:10px;flex-wrap:wrap;justify-content:center;}
+.counter{background:#2a2a3a;color:#f5f5f5;font-size:18px;font-weight:bold;padding:6px 16px;border-radius:40px;text-align:center;}
+.timer{background:#2a2a3a;color:#f5f5f5;font-size:18px;font-weight:bold;padding:6px 16px;border-radius:40px;font-family:monospace;text-align:center;}
+.score{background:#2a2a3a;color:#f1c40f;font-size:18px;font-weight:bold;padding:6px 16px;border-radius:40px;text-align:center;}
+button{background:#e67e22;border:none;color:white;font-size:16px;font-weight:bold;padding:6px 20px;border-radius:40px;cursor:pointer;transition:0.2s;touch-action:manipulation;}
+button:active{transform:scale(0.96);background:#d35400;}
+.gameover{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.9);color:white;padding:20px 40px;border-radius:30px;font-size:28px;font-weight:bold;text-align:center;z-index:100;backdrop-filter:blur(8px);pointer-events:none;opacity:0;transition:0.3s;}
+</style>
+</head>
+<body>
+<div class="game">
+<canvas id="g" width="400" height="400"></canvas>
+<div class="panel">
+<div class="counter">🎲 ХОДЫ: <span id="moveCount">0</span>/<span id="maxMoves">50</span></div>
+<div class="score">⭐ СЧЁТ: <span id="score">0</span></div>
+<div class="timer">⏱️ <span id="timer">0.0</span>с</div>
+<button id="resetBtn">🔄 ЗАНОВО</button>
+</div>
+</div>
+<div id="gameoverMsg" class="gameover"></div>
+<script>
+const c=document.getElementById('g'),ctx=c.getContext('2d');
+let size=8,cell=50;
+function resizeCanvas(){
+    let maxSize=Math.min(window.innerWidth-32,window.innerHeight-150);
+    c.width=maxSize;c.height=maxSize;
+    cell=maxSize/size;
+    ctx.font=`${Math.floor(cell*0.6)}px monospace`;
+    drawBoard();
+}
+window.addEventListener('resize',resizeCanvas);
+
+let board=[],moveCount=0,maxMoves=50,score=0,timerRunning=false,timerInterval=null,startTime=0;
+let animating=false,sel=null;
+let dragStart=null,dragCurrent=null,dragging=false;
+let swapStep=null,fallStep=null;
+let gameActive=true;
+
+const colors=['#e67e22','#f1c40f','#2ecc71','#3498db','#9b59b6'];
+
+function rnd(){return Math.floor(Math.random()*5);}
+
+function showGameover(message){
+    let msgDiv=document.getElementById('gameoverMsg');
+    msgDiv.innerText=message;
+    msgDiv.style.opacity='1';
+    msgDiv.style.pointerEvents='none';
+    setTimeout(()=>{
+        if(msgDiv.style.opacity=='1') msgDiv.style.opacity='0';
+    },2500);
+}
+
+function updateUI(){
+    document.getElementById('moveCount').innerText=moveCount;
+    document.getElementById('score').innerText=score;
+}
+
+function hasMatches(){
+    for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+        let v=board[y][x];
+        if(v<0)continue;
+        if((x+2<size&&board[y][x+1]==v&&board[y][x+2]==v)||(y+2<size&&board[y+1][x]==v&&board[y+2][x]==v))return true;
+    }return false;
+}
+
+function getMatchesWithLengths(){
+    let m=Array(size).fill().map(()=>Array(size).fill(false));
+    let lengths=[];
+    let processed=Array(size).fill().map(()=>Array(size).fill(false));
+    for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+        let v=board[y][x];
+        if(v<0||processed[y][x])continue;
+        let hor=1;while(x+hor<size&&board[y][x+hor]==v)hor++;
+        if(hor>=3){
+            for(let i=0;i<hor;i++){m[y][x+i]=true;processed[y][x+i]=true;}
+            lengths.push(hor);
+        }
+        let ver=1;while(y+ver<size&&board[y+ver][x]==v)ver++;
+        if(ver>=3){
+            for(let i=0;i<ver;i++){m[y+i][x]=true;processed[y+i][x]=true;}
+            lengths.push(ver);
+        }
+        processed[y][x]=true;
+    }
+    return {mask:m,lengths};
+}
+
+function calcScoreFromMatches(){
+    let {mask,lengths}=getMatchesWithLengths();
+    let added=0;
+    for(let len of lengths){
+        if(len===3)added+=10;
+        else if(len===4)added+=20;
+        else if(len>=5)added+=30;
+    }
+    if(added>0){
+        score+=added;
+        updateUI();
+    }
+    return mask;
+}
+
+function clearMatchesAndScore(){
+    let mask=calcScoreFromMatches();
+    if(!mask)return false;
+    let any=false;
+    for(let y=0;y<size;y++)for(let x=0;x<size;x++)if(mask[y][x]){board[y][x]=-1;any=true;}
+    return any;
+}
+
+function fillEmptyImmediate(){
+    for(let x=0;x<size;x++){
+        let col=[];
+        for(let y=size-1;y>=0;y--)if(board[y][x]!=-1)col.push(board[y][x]);
+        while(col.length<size)col.push(rnd());
+        for(let y=0;y<size;y++)board[size-1-y][x]=col[y];
+    }
+}
+
+function collectFalls(){
+    let falls=[];
+    for(let x=0;x<size;x++){
+        let vals=[];
+        for(let y=size-1;y>=0;y--)if(board[y][x]!=-1)vals.push({val:board[y][x],y:y});
+        let emptyCount=0;
+        for(let y=size-1;y>=0;y--)if(board[y][x]==-1)emptyCount++;
+        for(let i=0;i<vals.length;i++){
+            let newY=vals.length-1-i+emptyCount;
+            if(vals[i].y!==newY)falls.push({x:x,fromY:vals[i].y,toY:newY,val:vals[i].val});
+        }
+    }
+    return falls;
+}
+
+function drawBoard(){
+    ctx.clearRect(0,0,c.width,c.height);
+    for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+        let v=board[y][x];
+        if(v>=0){
+            ctx.fillStyle=colors[v];ctx.fillRect(x*cell,y*cell,cell-1,cell-1);
+            ctx.fillStyle='white';ctx.font=`${Math.floor(cell*0.55)}px monospace`;
+            ctx.fillText('●',x*cell+cell*0.32,y*cell+cell*0.75);
+        }
+    }
+    if(sel){ctx.strokeStyle='gold';ctx.lineWidth=Math.max(3,cell/12);ctx.strokeRect(sel.x*cell,sel.y*cell,cell,cell);}
+}
+
+function drawAnimated(){
+    ctx.clearRect(0,0,c.width,c.height);
+    let drawn=Array(size).fill().map(()=>Array(size).fill(false));
+    if(swapStep){
+        let s=swapStep;
+        let p=Math.min(1,s.progress);
+        let cx1=s.x1+(s.x2-s.x1)*p,cy1=s.y1+(s.y2-s.y1)*p;
+        let cx2=s.x2+(s.x1-s.x2)*p,cy2=s.y2+(s.y1-s.y2)*p;
+        ctx.fillStyle=colors[s.v1];ctx.fillRect(cx1*cell,cy1*cell,cell-1,cell-1);
+        ctx.fillStyle='white';ctx.font=`${Math.floor(cell*0.55)}px monospace`;
+        ctx.fillText('●',cx1*cell+cell*0.32,cy1*cell+cell*0.75);
+        ctx.fillStyle=colors[s.v2];ctx.fillRect(cx2*cell,cy2*cell,cell-1,cell-1);
+        ctx.fillStyle='white';ctx.fillText('●',cx2*cell+cell*0.32,cy2*cell+cell*0.75);
+        drawn[s.y1][s.x1]=drawn[s.y2][s.x2]=true;
+    }
+    if(fallStep){
+        for(let f of fallStep.falls){
+            let p=Math.min(1,fallStep.progress);
+            let yy=f.fromY+(f.toY-f.fromY)*p;
+            ctx.fillStyle=colors[f.val];ctx.fillRect(f.x*cell,yy*cell,cell-1,cell-1);
+            ctx.fillStyle='white';ctx.font=`${Math.floor(cell*0.55)}px monospace`;
+            ctx.fillText('●',f.x*cell+cell*0.32,yy*cell+cell*0.75);
+            drawn[f.toY][f.x]=true;
+        }
+    }
+    for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+        if(drawn[y][x])continue;
+        let v=board[y][x];
+        if(v>=0){
+            ctx.fillStyle=colors[v];ctx.fillRect(x*cell,y*cell,cell-1,cell-1);
+            ctx.fillStyle='white';ctx.font=`${Math.floor(cell*0.55)}px monospace`;
+            ctx.fillText('●',x*cell+cell*0.32,y*cell+cell*0.75);
+        }
+    }
+    if(sel){ctx.strokeStyle='gold';ctx.lineWidth=Math.max(3,cell/12);ctx.strokeRect(sel.x*cell,sel.y*cell,cell,cell);}
+}
+
+async function animateSwap(x1,y1,x2,y2,v1,v2,reverse){
+    return new Promise((resolve)=>{
+        let startTime=performance.now();
+        let duration=120;
+        function step(now){
+            let elapsed=now-startTime;
+            let p=Math.min(1,elapsed/duration);
+            swapStep={x1,y1,x2,y2,v1,v2,progress:p};
+            drawAnimated();
+            if(p<1)requestAnimationFrame(step);
+            else{
+                swapStep=null;
+                if(!reverse){board[y1][x1]=v2;board[y2][x2]=v1;}
+                else{board[y1][x1]=v1;board[y2][x2]=v2;}
+                drawBoard();
+                resolve();
+            }
+        }
+        requestAnimationFrame(step);
+    });
+}
+
+async function animateFallLoop(falls){
+    if(falls.length===0)return;
+    for(let f of falls)board[f.fromY][f.x]=-1;
+    for(let f of falls)board[f.toY][f.x]=f.val;
+    return new Promise((resolve)=>{
+        let startTime=performance.now();
+        let duration=160;
+        function step(now){
+            let elapsed=now-startTime;
+            let p=Math.min(1,elapsed/duration);
+            fallStep={falls,progress:p};
+            drawAnimated();
+            if(p<1)requestAnimationFrame(step);
+            else{
+                fallStep=null;
+                drawBoard();
+                resolve();
+            }
+        }
+        requestAnimationFrame(step);
+    });
+}
+
+async function processChain(){
+    let anyMatch=false;
+    let safety=0;
+    while(safety<50){
+        let hadMatch=clearMatchesAndScore();
+        if(!hadMatch)break;
+        anyMatch=true;
+        let falls=collectFalls();
+        if(falls.length===0){
+            fillEmptyImmediate();
+            falls=collectFalls();
+        }
+        if(falls.length>0)await animateFallLoop(falls);
+        safety++;
+    }
+}
+
+async function tryMove(x1,y1,x2,y2){
+    if(!gameActive)return false;
+    if(!timerRunning&&gameActive)startTimer();
+    let v1=board[y1][x1],v2=board[y2][x2];
+    await animateSwap(x1,y1,x2,y2,v1,v2,false);
+    moveCount++;
+    updateUI();
+    let hadMatches=hasMatches();
+    if(hadMatches){
+        await processChain();
+    }
+    if(moveCount>=maxMoves && gameActive){
+        gameActive=false;
+        stopTimer();
+        showGameover(`🏆 ИГРА ЗАВЕРШЕНА! СЧЁТ: ${score}`);
+    }
+    return true;
+}
+
+function stopTimer(){
+    if(timerInterval){clearInterval(timerInterval);timerInterval=null;}
+    timerRunning=false;
+}
+function startTimer(){
+    if(timerRunning)stopTimer();
+    timerRunning=true;
+    startTime=performance.now();
+    timerInterval=setInterval(()=>{
+        if(timerRunning&&!animating&&gameActive){
+            let elapsed=(performance.now()-startTime)/1000;
+            document.getElementById('timer').innerText=elapsed.toFixed(1);
+        }
+    },100);
+}
+
+function initBoard(){
+    board=Array(size);for(let y=0;y<size;y++){board[y]=Array(size);for(let x=0;x<size;x++)board[y][x]=rnd();}
+    let safety=0;
+    while(hasMatches()&&safety<100){
+        clearMatchesAndScore();
+        fillEmptyImmediate();
+        safety++;
+    }
+    drawBoard();
+}
+
+function resetGame(){
+    if(animating)return;
+    stopTimer();
+    timerRunning=false;
+    gameActive=true;
+    document.getElementById('timer').innerText='0.0';
+    moveCount=0;
+    score=0;
+    updateUI();
+    initBoard();
+    sel=null;dragStart=null;dragCurrent=null;dragging=false;
+    animating=false;swapStep=null;fallStep=null;
+    drawBoard();
+}
+
+function getTile(px,py){let x=Math.floor(px/cell),y=Math.floor(py/cell);return (x>=0&&x<size&&y>=0&&y<size)?{x,y}:null;}
+
+function onPointerStart(e){
+    if(!gameActive||animating)return;
+    e.preventDefault();
+    let rect=c.getBoundingClientRect();
+    let scaleX=c.width/rect.width;
+    let scaleY=c.height/rect.height;
+    let clientX=e.clientX||(e.touches?e.touches[0].clientX:0);
+    let clientY=e.clientY||(e.touches?e.touches[0].clientY:0);
+    let px=(clientX-rect.left)*scaleX,py=(clientY-rect.top)*scaleY;
+    let t=getTile(px,py);
+    if(t){dragStart=t;dragCurrent=t;dragging=false;sel=t;drawBoard();}
+}
+
+function onPointerMove(e){
+    if(!dragStart||animating||!gameActive)return;
+    e.preventDefault();
+    let rect=c.getBoundingClientRect();
+    let scaleX=c.width/rect.width,scaleY=c.height/rect.height;
+    let clientX=e.clientX||(e.touches?e.touches[0].clientX:0);
+    let clientY=e.clientY||(e.touches?e.touches[0].clientY:0);
+    let px=(clientX-rect.left)*scaleX,py=(clientY-rect.top)*scaleY;
+    let t=getTile(px,py);
+    if(t)dragCurrent=t;dragging=true;
+}
+
+async function onPointerEnd(e){
+    if(!gameActive||animating||!dragStart){sel=null;dragStart=null;drawBoard();return;}
+    if(dragging&&dragCurrent&&(dragStart.x!==dragCurrent.x||dragStart.y!==dragCurrent.y)){
+        let dx=Math.abs(dragStart.x-dragCurrent.x),dy=Math.abs(dragStart.y-dragCurrent.y);
+        if((dx===1&&dy===0)||(dx===0&&dy===1)){
+            animating=true;
+            await tryMove(dragStart.x,dragStart.y,dragCurrent.x,dragCurrent.y);
+            animating=false;
+        }
+    }
+    sel=null;dragStart=null;dragCurrent=null;dragging=false;drawBoard();
+}
+
+c.addEventListener('touchstart',onPointerStart,{passive:false});
+c.addEventListener('touchmove',onPointerMove,{passive:false});
+c.addEventListener('touchend',onPointerEnd);
+c.addEventListener('mousedown',onPointerStart);
+c.addEventListener('mousemove',onPointerMove);
+c.addEventListener('mouseup',onPointerEnd);
+document.getElementById('resetBtn').addEventListener('click',()=>{if(!animating)resetGame();});
+
+resizeCanvas();
+initBoard();
+drawBoard();
+updateUI();
+</script>
+</body>
+</html>
